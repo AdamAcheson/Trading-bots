@@ -1,0 +1,67 @@
+"""Unit tests for the pure signal logic in scripts/run_ma_rebound.py (no IBKR
+connection needed -- see bots/mining_rebound/RULES.md for the rule itself)."""
+
+import os
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts"))
+
+from run_ma_rebound import entry_signal, exit_signal, moving_averages  # noqa: E402
+
+
+def test_moving_averages_needs_enough_history():
+    closes = [10.0, 11.0]  # only 2 closes
+    mas = moving_averages(closes)
+    assert mas == {}  # not even 3 days of history yet
+
+
+def test_moving_averages_computes_available_windows():
+    closes = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]  # 10 closes, oldest first
+    mas = moving_averages(closes)
+    assert mas[3] == (8 + 9 + 10) / 3
+    assert mas[7] == sum(range(4, 11)) / 7
+    assert mas[10] == sum(range(1, 11)) / 10
+
+
+def test_entry_signal_true_when_above_all_three_mas():
+    closes = [10.0] * 10  # flat history, all MAs = 10.0
+    result = entry_signal(current_price=11.0, closes=closes)
+    assert result["signal"] is True
+    assert result["ready"] is True
+
+
+def test_entry_signal_false_when_below_any_ma():
+    # Oldest 3 closes are a spike (40), most recent 7 are flat (10): pulls the
+    # 10-day SMA up without moving the 3-day/7-day SMAs, which only see the flat part.
+    closes = [40.0, 40.0, 40.0] + [10.0] * 7
+    result = entry_signal(current_price=12.0, closes=closes)
+    assert result["moving_averages"][3] < 12.0
+    assert result["moving_averages"][7] < 12.0
+    assert result["moving_averages"][10] > 12.0
+    assert result["signal"] is False
+
+
+def test_entry_signal_false_without_enough_history():
+    result = entry_signal(current_price=100.0, closes=[1.0, 2.0])
+    assert result["ready"] is False
+    assert result["signal"] is False
+
+
+def test_exit_signal_stop_loss():
+    closes = [10.0] * 10
+    result = exit_signal(current_price=9.4, closes=closes, avg_cost=10.0)  # -6%
+    assert result["stopped"] is True
+    assert result["signal"] is True
+
+
+def test_exit_signal_below_seven_day_ma():
+    closes = [10.0] * 6 + [12.0, 12.0, 12.0, 12.0]  # 7-day SMA pulled above current price
+    result = exit_signal(current_price=10.5, closes=closes, avg_cost=10.5)
+    assert result["below_ma7"] is True
+    assert result["signal"] is True
+
+
+def test_exit_signal_false_when_holding_above_ma_and_not_stopped():
+    closes = [10.0] * 10
+    result = exit_signal(current_price=10.5, closes=closes, avg_cost=10.0)
+    assert result["signal"] is False
