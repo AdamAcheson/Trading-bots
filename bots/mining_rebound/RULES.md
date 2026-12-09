@@ -58,3 +58,29 @@ fair read needs a stated number of trading days or trades before judging it -- s
 revisiting after 15 trading days or 10 trades, whichever comes first, and comparing
 against GDX buy-and-hold over the same window, the same discipline as every other bot
 in this repository.
+
+## Amendment 2026-12-09: trailing stop + sell-half-at-+10%, going forward only
+
+At the account holder's request, made after seeing DRD -- opened 2026-12-08 under the
+original rule above -- up since purchase. Flagged plainly at the time: changing an exit
+rule because a specific open position is already in profit is exactly the kind of
+after-the-fact tuning this repository's discipline exists to avoid. The account holder's
+choice to apply this **going forward only** (not to DRD or any other position already
+open) is what keeps this amendment honest -- it changes the rule for trades that have not
+happened yet, not the one that prompted it.
+
+- **Still unchanged:** exit on a close below the 7-day SMA.
+- **Changed, new positions only (opened 2026-12-09 or later):** the fixed 5%-below-entry
+  stop is replaced by a **5% trailing stop below the highest price seen since entry**.
+- **Added, new positions only:** the first time a position reaches **+10% unrealized**
+  (from average entry cost), **sell half the shares** (floored to a whole number; a
+  1-share position is left alone, too small to halve). This happens once per position.
+- **Positions already open when this shipped (2026-12-08 entries: whichever of AG, CDE,
+  DRD, EQX, EXK, FSM, GFI, HL, HMY, PAAS, PPTA, SIL, SSRM, SVM, VZLA, WPM actually
+  filled) keep the original fixed 5%-stop / no-partial-sale rule until they exit** --
+  tracked in `logs/ma_rebound_state.json`, seeded automatically to the original rule the
+  first time `scripts/run_ma_rebound.py` runs under this amendment.
+- Not tested, same as the base rule -- this is a live paper test of a rule, not a
+  backtested one. Read any apparent improvement from the trailing stop or partial sale
+  with that in mind, especially early on: with so few positions on this account size, a
+  handful of trades either way will look more decisive than they are.

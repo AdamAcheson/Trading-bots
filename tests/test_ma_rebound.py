@@ -6,7 +6,9 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts"))
 
-from run_ma_rebound import entry_signal, exit_signal, moving_averages  # noqa: E402
+from run_ma_rebound import (  # noqa: E402
+    entry_signal, exit_signal, moving_averages, partial_profit_signal,
+)
 
 
 def test_moving_averages_needs_enough_history():
@@ -65,3 +67,37 @@ def test_exit_signal_false_when_holding_above_ma_and_not_stopped():
     closes = [10.0] * 10
     result = exit_signal(current_price=10.5, closes=closes, avg_cost=10.0)
     assert result["signal"] is False
+
+
+# --- 2026-12-09 amendment: "new"-regime trailing stop + partial profit -------------
+
+def test_new_regime_trailing_stop_from_peak_not_entry():
+    closes = [10.0] * 10  # 7-day SMA way below current price, so it can't be what trips this
+    # Price ran up to a peak of 20, then fell to 19 -- down only 5% from the peak,
+    # but up 90% from the original $10 entry. The old fixed stop would never fire here.
+    result = exit_signal(current_price=19.0, closes=closes, avg_cost=10.0,
+                          regime="new", peak_price=20.0)
+    assert result["stopped"] is True
+    assert result["signal"] is True
+
+
+def test_new_regime_no_stop_while_making_new_highs():
+    closes = [10.0] * 10
+    result = exit_signal(current_price=25.0, closes=closes, avg_cost=10.0,
+                          regime="new", peak_price=20.0)
+    assert result["signal"] is False
+    assert result["peak_price"] == 25.0  # today's new high becomes the tracked peak
+
+
+def test_old_regime_ignores_peak_price_and_uses_fixed_stop():
+    closes = [10.0] * 10
+    # Even given a peak_price, "old" regime must use the original fixed-from-entry stop.
+    result = exit_signal(current_price=9.4, closes=closes, avg_cost=10.0,
+                          regime="old", peak_price=20.0)
+    assert result["stopped"] is True
+    assert result["peak_price"] is None
+
+
+def test_partial_profit_signal_triggers_at_plus_ten_percent():
+    assert partial_profit_signal(current_price=11.0, avg_cost=10.0) is True
+    assert partial_profit_signal(current_price=10.99, avg_cost=10.0) is False

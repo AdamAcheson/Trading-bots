@@ -3,8 +3,18 @@
 bots/mining_rebound/RULES.md for the pre-registered rule this implements.
 
 Entry: current price above the 3-day, 7-day AND 10-day SMA of completed daily
-closes. Exit: current price below the 7-day SMA, or down 5% from average cost.
-Size: $2,500/position, cash-capped, never margin.
+closes. Size: $2,500/position, cash-capped, never margin.
+
+Exit rule depends on when a position was opened (2026-12-09 amendment, going
+forward only -- see RULES.md):
+  - Opened before 2026-12-09 ("old" regime): sell on a close below the 7-day SMA,
+    or down 5% from average entry cost. Tracked in logs/ma_rebound_state.json,
+    seeded automatically the first run after this amendment for any position
+    already open.
+  - Opened 2026-12-09 or later ("new" regime): sell on a close below the 7-day
+    SMA, or a 5% trailing stop below the highest price since entry (not a fixed
+    stop from entry cost); separately, the first time the position reaches +10%
+    unrealized, half the shares are sold (once).
 
 Run this ONCE per trading day (it is not a continuous loop, unlike run_bot.py).
 TWS must be open, logged into Paper Trading, "Read-Only API" UNTICKED (this
@@ -36,9 +46,12 @@ from broker.base import OrderSide  # noqa: E402
 from broker.ibkr import IBKRPaperBrokerAdapter  # noqa: E402
 
 LOG_PATH = os.path.join(ROOT, "logs", "ma_rebound.jsonl")
+STATE_PATH = os.path.join(ROOT, "logs", "ma_rebound_state.json")
 MA_PERIODS = (3, 7, 10)
 EXIT_MA = 7
-STOP_PCT = 0.05
+STOP_PCT = 0.05          # "old" regime: fixed stop below entry cost
+TRAIL_STOP_PCT = 0.05    # "new" regime: trailing stop below the peak price since entry
+PARTIAL_PROFIT_PCT = 0.10  # "new" regime: sell half the position the first time this is reached
 POSITION_DOLLARS = 2500.0
 PRICE_CUSHION_PCT = 0.02  # used only when no live/delayed quote is available
 
@@ -62,12 +75,29 @@ def entry_signal(current_price: float, closes: Sequence[float]) -> Dict:
     return {"signal": bool(signal), "ready": ready, "moving_averages": mas}
 
 
-def exit_signal(current_price: float, closes: Sequence[float], avg_cost: float) -> Dict:
+def exit_signal(current_price: float, closes: Sequence[float], avg_cost: float,
+                 regime: str = "old", peak_price: Optional[float] = None) -> Dict:
+    """regime "old": the original fixed 5% stop below entry cost (positions opened
+    before the 2026-12-09 amendment keep this rule until they exit -- see
+    bots/mining_rebound/RULES.md). regime "new": a 5% trailing stop below the
+    highest price seen since entry, instead of the fixed stop. Either regime still
+    exits on a close below the 7-day SMA."""
     mas = moving_averages(closes)
-    stopped = avg_cost > 0 and current_price <= avg_cost * (1 - STOP_PCT)
     below_ma7 = EXIT_MA in mas and current_price < mas[EXIT_MA]
+    if regime == "new":
+        updated_peak = max(peak_price or current_price, current_price)
+        stopped = current_price <= updated_peak * (1 - TRAIL_STOP_PCT)
+        return {"signal": bool(stopped or below_ma7), "stopped": stopped,
+                "below_ma7": below_ma7, "moving_averages": mas, "peak_price": updated_peak}
+    stopped = avg_cost > 0 and current_price <= avg_cost * (1 - STOP_PCT)
     return {"signal": bool(stopped or below_ma7), "stopped": stopped,
-            "below_ma7": below_ma7, "moving_averages": mas}
+            "below_ma7": below_ma7, "moving_averages": mas, "peak_price": None}
+
+
+def partial_profit_signal(current_price: float, avg_cost: float) -> bool:
+    """regime "new" only: has the position reached +10% unrealized, the trigger to
+    sell half (once)?"""
+    return avg_cost > 0 and current_price >= avg_cost * (1 + PARTIAL_PROFIT_PCT)
 
 
 # --- IBKR plumbing -----------------------------------------------------------------
@@ -125,6 +155,23 @@ def log(entry: Dict) -> None:
         f.write(json.dumps(entry) + "\n")
 
 
+def load_state() -> Dict[str, Dict]:
+    """Per-symbol state that survives between runs: which exit regime a held
+    position is under ("old" fixed-stop, grandfathered, or "new" trailing-stop +
+    partial-profit), its trailing peak price, and whether the +10% partial sale
+    has already happened. Not needed for symbols with no open position."""
+    if not os.path.exists(STATE_PATH):
+        return {}
+    with open(STATE_PATH) as f:
+        return json.load(f)
+
+
+def save_state(state: Dict[str, Dict]) -> None:
+    os.makedirs(os.path.dirname(STATE_PATH), exist_ok=True)
+    with open(STATE_PATH, "w") as f:
+        json.dump(state, f, indent=2, sort_keys=True)
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--place-orders", action="store_true",
@@ -152,6 +199,16 @@ def main(argv=None) -> int:
     positions = adapter.get_positions()
     print(f"Cash: ${cash:,.2f}  Positions: {list(positions) or 'none'}\n")
 
+    # Positions already open the first time this runs after the 2026-12-09 amendment
+    # (trailing stop + sell-half-at-+10%) have no state entry yet. Grandfather them
+    # into the "old" regime they were actually entered under -- going forward only,
+    # per the account holder's instruction; only a position opened from here on gets
+    # "new". See bots/mining_rebound/RULES.md, amendment 2026-12-09.
+    state = load_state()
+    for sym in positions:
+        if sym not in state:
+            state[sym] = {"regime": "old", "peak_price": None, "half_sold": False}
+
     run_at = datetime.now(timezone.utc).isoformat()
     for symbol in universe:
         try:
@@ -174,11 +231,14 @@ def main(argv=None) -> int:
 
         held = positions.get(symbol)
         if held and held.quantity > 0:
-            ex = exit_signal(price, closes, held.avg_price)
-            entry.update(decision="EXIT" if ex["signal"] else "HOLD", **ex)
+            st = state.setdefault(symbol, {"regime": "old", "peak_price": None, "half_sold": False})
+            regime = st.get("regime", "old")
+            ex = exit_signal(price, closes, held.avg_price, regime=regime, peak_price=st.get("peak_price"))
+            entry.update(decision="EXIT" if ex["signal"] else "HOLD", regime=regime, **ex)
             if ex["signal"]:
-                reason = "stop" if ex["stopped"] else "below 7-day SMA"
-                print(f"{symbol}: EXIT  ({reason}) price {price:.2f} vs 7-day SMA "
+                reason = ("trailing stop" if (ex["stopped"] and regime == "new")
+                          else "stop" if ex["stopped"] else "below 7-day SMA")
+                print(f"{symbol}: EXIT  ({reason}, {regime} rule) price {price:.2f} vs 7-day SMA "
                       f"{ex['moving_averages'].get(7, float('nan')):.2f}, avg cost {held.avg_price:.2f}")
                 if args.place_orders:
                     limit = marketable_limit(price_info, fallback_close, OrderSide.SELL)
@@ -186,9 +246,34 @@ def main(argv=None) -> int:
                     entry["order"] = order.__dict__
                     print(f"        order {order.status.value}: {order.filled_quantity}/{held.quantity} "
                           f"@ {order.avg_fill_price}")
+                    if order.filled_quantity:
+                        state.pop(symbol, None)
+                log(entry)
+                continue
+
+            if regime == "new":
+                st["peak_price"] = ex["peak_price"]
+            if regime == "new" and not st.get("half_sold") and partial_profit_signal(price, held.avg_price):
+                half_qty = held.quantity // 2
+                entry["decision"] = "PARTIAL_EXIT"
+                if half_qty >= 1:
+                    print(f"{symbol}: PARTIAL EXIT (+10%, new rule) price {price:.2f} vs avg cost "
+                          f"{held.avg_price:.2f} -- selling {half_qty}/{held.quantity} shares")
+                    if args.place_orders:
+                        limit = marketable_limit(price_info, fallback_close, OrderSide.SELL)
+                        order = adapter.submit_limit_order(symbol, OrderSide.SELL, half_qty, limit)
+                        entry["order"] = order.__dict__
+                        print(f"        order {order.status.value}: {order.filled_quantity}/{half_qty} "
+                              f"@ {order.avg_fill_price}")
+                        if order.filled_quantity:
+                            st["half_sold"] = True
+                else:
+                    print(f"{symbol}: +10% reached ({regime} rule) but {held.quantity} share(s) is too few "
+                          f"to halve -- holding")
             else:
-                print(f"{symbol}: HOLD  price {price:.2f}, 7-day SMA "
-                      f"{ex['moving_averages'].get(7, float('nan')):.2f}, avg cost {held.avg_price:.2f}")
+                print(f"{symbol}: HOLD ({regime} rule) price {price:.2f}, 7-day SMA "
+                      f"{ex['moving_averages'].get(7, float('nan')):.2f}, avg cost {held.avg_price:.2f}"
+                      + (f", peak {st['peak_price']:.2f}" if regime == "new" and st.get("peak_price") else ""))
             log(entry)
             continue
 
@@ -211,12 +296,18 @@ def main(argv=None) -> int:
                           f"@ {order.avg_fill_price}")
                     if order.filled_quantity:
                         cash -= order.filled_quantity * (order.avg_fill_price or limit)
+                        # New position opened under the 2026-12-09 amendment: trailing
+                        # stop + sell-half-at-+10%, not the old fixed stop.
+                        state[symbol] = {"regime": "new",
+                                          "peak_price": order.avg_fill_price or limit,
+                                          "half_sold": False}
         else:
             print(f"{symbol}: no signal  price {price:.2f} vs {ma_str}")
         log(entry)
 
     adapter.disconnect()
-    print("\nDone. Full log: logs/ma_rebound.jsonl")
+    save_state(state)
+    print("\nDone. Full log: logs/ma_rebound.jsonl  State: logs/ma_rebound_state.json")
     return 0
 
 
