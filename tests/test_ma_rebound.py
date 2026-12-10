@@ -7,7 +7,7 @@ import sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts"))
 
 from run_ma_rebound import (  # noqa: E402
-    entry_signal, exit_signal, moving_averages, partial_profit_signal,
+    _valid_price, entry_signal, exit_signal, moving_averages, partial_profit_signal,
 )
 
 
@@ -101,3 +101,21 @@ def test_old_regime_ignores_peak_price_and_uses_fixed_stop():
 def test_partial_profit_signal_triggers_at_plus_ten_percent():
     assert partial_profit_signal(current_price=11.0, avg_cost=10.0) is True
     assert partial_profit_signal(current_price=10.99, avg_cost=10.0) is False
+
+
+# --- 2026-12-10 bugfix: IBKR's -1 "no quote" sentinel must not read as a price ----
+
+def test_valid_price_rejects_ibkr_unavailable_sentinel():
+    # AUGO/CMP/FSM/RIO all returned ticker.last == -1.0 on 2026-12-10 with no
+    # subscription; the old check let this through as a real price.
+    assert _valid_price(-1.0) is None
+
+
+def test_valid_price_rejects_nan_and_zero():
+    assert _valid_price(float("nan")) is None
+    assert _valid_price(0.0) is None
+    assert _valid_price(None) is None
+
+
+def test_valid_price_accepts_real_price():
+    assert _valid_price(12.76) == 12.76

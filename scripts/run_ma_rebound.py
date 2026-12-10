@@ -121,6 +121,20 @@ def daily_closes(ib, contract, days_back: int = 15) -> List[float]:
     return closes
 
 
+def _valid_price(v) -> Optional[float]:
+    """IBKR uses -1 (and sometimes NaN) as a "field not available" sentinel for
+    an unsubscribed/delayed tick, not a real price. A stock price is never <= 0,
+    so anything that isn't a positive, non-NaN number is treated as missing.
+    Found 2026-12-10: AUGO/CMP/FSM/RIO all came back with ticker.last == -1.0,
+    which the old check (`if ticker.last and ticker.last == ticker.last`) let
+    through as a real price because -1.0 is truthy and not NaN."""
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return None
+    return f if f == f and f > 0 else None  # f == f excludes NaN
+
+
 def current_price(ib, contract, fallback_close: Optional[float]) -> Dict:
     """Live or delayed quote if available; otherwise fallback_close (the last
     completed daily close) with a note that this is an approximation."""
@@ -128,9 +142,9 @@ def current_price(ib, contract, fallback_close: Optional[float]) -> Dict:
         ib.reqMarketDataType(mdt)
         ticker = ib.reqMktData(contract, "", False, False)
         ib.sleep(4)
-        last = ticker.last if ticker.last and ticker.last == ticker.last else None
-        bid = ticker.bid if ticker.bid and ticker.bid == ticker.bid else None
-        ask = ticker.ask if ticker.ask and ticker.ask == ticker.ask else None
+        last = _valid_price(ticker.last)
+        bid = _valid_price(ticker.bid)
+        ask = _valid_price(ticker.ask)
         ib.cancelMktData(contract)
         if last or (bid and ask):
             price = float(last or (bid + ask) / 2)
