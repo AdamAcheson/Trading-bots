@@ -123,3 +123,22 @@ run where the peak was two or more sessions back) can still be missed. Catching 
 fully would need either more frequent runs during the day, or widening the lookback
 beyond one prior session -- neither implemented, both left for a future, separately
 dated change if the account holder wants them.
+
+## Automation 2026-12-10: scheduled every 15 minutes, market-hours-gated
+
+At the account holder's request, `scripts/run_ma_rebound.py --place-orders` now runs
+every 15 minutes via a `launchd` job on the account holder's Mac, instead of being run
+by hand once a day. This is what makes the trailing-stop/partial-profit logic above
+actually check intraday, not just once a day at whatever moment the account holder
+happened to run the script.
+
+Added the same day: the script now refuses to run at all -- no IBKR connection even
+attempted -- outside 9:30-16:00 US/Eastern, Mon-Fri (`market_is_open()`). Without this,
+the scheduled job would have placed an entry/exit order every 15 minutes around the
+clock; IBKR itself queues an after-hours order to the next session's open rather than
+filling it, so the script's own "didn't fill, don't leave it resting on a stale price"
+logic was cancelling it right back out every single time -- harmless (no fills, no
+cost) but noisy, and it meant the signal being logged overnight was always computed
+against a closed, non-moving market. `--ignore-market-hours` overrides this for a
+manual check. This check does not know about market holidays (e.g. Thanksgiving,
+Christmas) -- a holiday will still read as "open" and attempt to run.

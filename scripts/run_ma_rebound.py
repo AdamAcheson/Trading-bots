@@ -20,12 +20,19 @@ Run this ONCE per trading day (it is not a continuous loop, unlike run_bot.py).
 TWS must be open, logged into Paper Trading, "Read-Only API" UNTICKED (this
 script places orders; scripts/ibkr_check.py is the read-only connectivity test).
 
+Run on a schedule (e.g. every 15 minutes via launchd/cron)? By default this
+skips entirely -- no IBKR connection attempted -- when the market is closed
+(outside 9:30-16:00 US/Eastern, Mon-Fri; does not know about market holidays).
+Pass --ignore-market-hours to force a run anyway, e.g. for a manual dry-run
+check after hours.
+
 Usage:
     python3 scripts/run_ma_rebound.py                 # dry run: prints signals, places no orders
     python3 scripts/run_ma_rebound.py --place-orders   # actually trades the paper account
     python3 scripts/run_ma_rebound.py --place-orders --symbols AG,HL,SVM   # a subset
     python3 scripts/run_ma_rebound.py --place-orders --promote AG,DRD      # one-time: move
                                                         # already-held positions onto the new rule
+    python3 scripts/run_ma_rebound.py --ignore-market-hours   # dry run even after hours
 
 Logs one JSON line per symbol per run to logs/ma_rebound.jsonl.
 """
@@ -37,8 +44,9 @@ import json
 import math
 import os
 import sys
-from datetime import datetime, timezone
+from datetime import datetime, time as dt_time, timezone
 from typing import Dict, List, Optional, Sequence
+from zoneinfo import ZoneInfo
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "src"))
@@ -56,6 +64,20 @@ TRAIL_STOP_PCT = 0.05    # "new" regime: trailing stop below the peak price sinc
 PARTIAL_PROFIT_PCT = 0.10  # "new" regime: sell half the position the first time this is reached
 POSITION_DOLLARS = 2500.0
 PRICE_CUSHION_PCT = 0.02  # used only when no live/delayed quote is available
+
+MARKET_TZ = ZoneInfo("America/New_York")
+MARKET_OPEN = dt_time(9, 30)
+MARKET_CLOSE = dt_time(16, 0)
+
+
+def market_is_open(now: Optional[datetime] = None) -> bool:
+    """Regular NYSE/NASDAQ session: 9:30-16:00 US/Eastern, Mon-Fri. Does NOT
+    account for market holidays (e.g. Thanksgiving, Christmas) -- added
+    2026-12-10 only to stop the scheduled job from burning through
+    place-order/cancel cycles overnight and on weekends; a holiday will still
+    show as "open" by this check alone."""
+    now = (now or datetime.now(timezone.utc)).astimezone(MARKET_TZ)
+    return now.weekday() < 5 and MARKET_OPEN <= now.time() < MARKET_CLOSE
 
 
 # --- pure signal logic (unit-tested in tests/test_ma_rebound.py, no IBKR needed) ----
@@ -222,7 +244,17 @@ def main(argv=None) -> int:
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=7497, help="7497 TWS paper (default), 4002 IB Gateway paper")
     ap.add_argument("--client-id", type=int, default=31, help="Any id not already used by another program connected to TWS.")
+    ap.add_argument("--ignore-market-hours", action="store_true",
+                    help="Run even when the market is closed (for a manual check). "
+                         "The scheduled launchd job does not set this.")
     args = ap.parse_args(argv)
+
+    if not args.ignore_market_hours and not market_is_open():
+        now_et = datetime.now(MARKET_TZ)
+        print(f"Market closed ({now_et.strftime('%Y-%m-%d %H:%M %Z')}) -- skipping this run. "
+              f"Regular hours are 9:30-16:00 US/Eastern, Mon-Fri (holidays not accounted for). "
+              f"Pass --ignore-market-hours to run anyway.")
+        return 0
 
     promote = {s.strip().upper() for s in (args.promote or "").split(",") if s.strip()}
 

@@ -3,13 +3,17 @@ connection needed -- see bots/mining_rebound/RULES.md for the rule itself)."""
 
 import os
 import sys
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts"))
 
 from run_ma_rebound import (  # noqa: E402
-    _valid_price, entry_signal, exit_signal, moving_averages, partial_profit_signal,
-    promote_to_new,
+    _valid_price, entry_signal, exit_signal, market_is_open, moving_averages,
+    partial_profit_signal, promote_to_new,
 )
+
+ET = ZoneInfo("America/New_York")
 
 
 def test_moving_averages_needs_enough_history():
@@ -153,3 +157,32 @@ def test_exit_signal_folds_recent_high_into_the_tracked_peak():
     assert result["peak_price"] == 13.20
     # 12.0 is down ~9.1% from the 13.20 peak -- past the 5% trailing stop.
     assert result["stopped"] is True
+
+
+# --- 2026-12-10: skip scheduled runs entirely while the market is closed ----------
+
+def test_market_is_open_during_regular_hours():
+    assert market_is_open(datetime(2026, 12, 10, 10, 0, tzinfo=ET)) is True  # Thursday 10am
+
+
+def test_market_is_open_false_before_open():
+    assert market_is_open(datetime(2026, 12, 10, 9, 0, tzinfo=ET)) is False
+
+
+def test_market_is_open_false_at_and_after_close():
+    assert market_is_open(datetime(2026, 12, 10, 16, 0, tzinfo=ET)) is False
+    assert market_is_open(datetime(2026, 12, 10, 20, 0, tzinfo=ET)) is False
+
+
+def test_market_is_open_true_at_the_open_boundary():
+    assert market_is_open(datetime(2026, 12, 10, 9, 30, tzinfo=ET)) is True
+
+
+def test_market_is_open_false_on_weekend():
+    assert market_is_open(datetime(2026, 12, 12, 12, 0, tzinfo=ET)) is False  # Saturday
+
+
+def test_market_is_open_converts_other_timezones_to_eastern():
+    # 14:30 UTC is 9:30am ET during EST (UTC-5) -- the open boundary.
+    from datetime import timezone as dt_timezone
+    assert market_is_open(datetime(2026, 12, 10, 14, 30, tzinfo=dt_timezone.utc)) is True
