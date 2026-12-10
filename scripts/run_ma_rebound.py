@@ -205,9 +205,9 @@ def main(argv=None) -> int:
     ap.add_argument("--symbols", default=None, help="Comma-separated subset; default is the full mining universe.")
     ap.add_argument("--promote", default=None,
                     help="Comma-separated symbols currently held under the 'old' rule to switch onto the "
-                         "2026-12-09 rule (trailing stop + sell-half-at-+10%), starting now. One-time, "
-                         "explicit, applies even on a dry run (it's a bookkeeping change, not a trade). "
-                         "See RULES.md.")
+                         "2026-12-09 rule (trailing stop + sell-half at +10 percent), starting now. "
+                         "One-time, explicit, applies even on a dry run (it's a bookkeeping change, not "
+                         "a trade). See RULES.md.")
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=7497, help="7497 TWS paper (default), 4002 IB Gateway paper")
     ap.add_argument("--client-id", type=int, default=31, help="Any id not already used by another program connected to TWS.")
