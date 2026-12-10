@@ -128,3 +128,28 @@ def test_promote_to_new_seeds_peak_at_given_price_and_resets_half_sold():
     assert promote_to_new(current_price=12.55) == {
         "regime": "new", "peak_price": 12.55, "half_sold": False,
     }
+
+
+# --- 2026-12-10 fix: seed/update the trailing-stop peak from the prior session's --
+# --- high, not just price, so a spike-then-fade isn't missed by a once-a-day check
+
+def test_promote_to_new_uses_recent_high_when_higher_than_current_price():
+    # AG/DRD both spiked above their close on 2026-12-09 while still on the "old"
+    # rule, then were promoted the next day after the price had already fallen back.
+    # Seeding from price alone (13.01) would miss that spike (13.20); recent_high fixes it.
+    result = promote_to_new(current_price=13.01, recent_high=13.20)
+    assert result["peak_price"] == 13.20
+
+
+def test_promote_to_new_ignores_recent_high_when_lower_than_current_price():
+    result = promote_to_new(current_price=13.01, recent_high=12.50)
+    assert result["peak_price"] == 13.01
+
+
+def test_exit_signal_folds_recent_high_into_the_tracked_peak():
+    closes = [10.0] * 10
+    result = exit_signal(current_price=12.0, closes=closes, avg_cost=10.0,
+                          regime="new", peak_price=12.0, recent_high=13.20)
+    assert result["peak_price"] == 13.20
+    # 12.0 is down ~9.1% from the 13.20 peak -- past the 5% trailing stop.
+    assert result["stopped"] is True

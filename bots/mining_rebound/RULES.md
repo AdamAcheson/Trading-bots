@@ -104,3 +104,22 @@ such rather than applied "going forward only."
   this is a real limitation, not a rounding choice: a peak that happened before the
   promotion and was higher than today's reading is not protected by the trailing stop.
 - EXK was not included in this request and stays on the original rule.
+
+## Fix 2026-12-10: seed/update the trailing-stop peak from the prior session's high
+
+Both AG and DRD spiked well above their closing price on 2026-12-09 -- visible as a long
+upper wick on the daily chart -- while still on the "old" rule (no profit-taking at any
+price, by design). By the time the addendum above promoted them to the new rule the next
+day, the peak was seeded from price alone (effectively yesterday's close, itself a stale
+fallback since quotes are still not signed off -- see Execution, above), missing that
+spike entirely.
+
+Fix: the trailing-stop peak, both when promoting a position and on every later run, is
+now `max(today's price, the prior completed session's high)`. This would have seeded
+AG/DRD's peaks much closer to their actual 2026-12-09 highs. It does not fully solve the
+underlying problem -- it still only looks at the *most recent completed* session's high,
+checked once a day, so a same-day spike-and-reverse within one session (or a multi-day
+run where the peak was two or more sessions back) can still be missed. Catching that
+fully would need either more frequent runs during the day, or widening the lookback
+beyond one prior session -- neither implemented, both left for a future, separately
+dated change if the account holder wants them.
