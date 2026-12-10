@@ -84,3 +84,23 @@ happened yet, not the one that prompted it.
   backtested one. Read any apparent improvement from the trailing stop or partial sale
   with that in mind, especially early on: with so few positions on this account size, a
   handful of trades either way will look more decisive than they are.
+
+## Addendum 2026-12-10: AG and DRD moved onto the new rule, after already being held
+
+At the account holder's request, made after seeing AG and DRD both pull back from an
+intraday high with no mechanism able to sell into it -- the "old" rule they were
+grandfathered under (2026-12-09 amendment above) has no profit-taking logic at all, by
+design, so it could not have captured that move regardless of the trailing stop added
+yesterday. Flagged at the time, same as the original amendment: this is a second
+hindsight-informed change to positions already open, this time explicitly requested as
+such rather than applied "going forward only."
+
+- `scripts/run_ma_rebound.py --promote AG,DRD` switches a held position's state from
+  "old" to "new" (trailing stop + sell-half-at-+10%) starting from the run it's passed
+  on. One-time per symbol; already a no-op if the symbol is already "new".
+- **The trailing-stop peak starts at the price read on the promoting run, not any
+  earlier intraday or daily high.** The daily bars this script reads only carry each
+  session's close, not its high, so there is no reliable earlier peak to seed it with --
+  this is a real limitation, not a rounding choice: a peak that happened before the
+  promotion and was higher than today's reading is not protected by the trailing stop.
+- EXK was not included in this request and stays on the original rule.

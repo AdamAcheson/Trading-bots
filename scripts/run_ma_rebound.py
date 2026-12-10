@@ -24,6 +24,8 @@ Usage:
     python3 scripts/run_ma_rebound.py                 # dry run: prints signals, places no orders
     python3 scripts/run_ma_rebound.py --place-orders   # actually trades the paper account
     python3 scripts/run_ma_rebound.py --place-orders --symbols AG,HL,SVM   # a subset
+    python3 scripts/run_ma_rebound.py --place-orders --promote AG,DRD      # one-time: move
+                                                        # already-held positions onto the new rule
 
 Logs one JSON line per symbol per run to logs/ma_rebound.jsonl.
 """
@@ -98,6 +100,16 @@ def partial_profit_signal(current_price: float, avg_cost: float) -> bool:
     """regime "new" only: has the position reached +10% unrealized, the trigger to
     sell half (once)?"""
     return avg_cost > 0 and current_price >= avg_cost * (1 + PARTIAL_PROFIT_PCT)
+
+
+def promote_to_new(current_price: float) -> Dict:
+    """A one-time, explicit switch of an "old"-regime position onto the 2026-12-09
+    rule (--promote), e.g. bots/mining_rebound/RULES.md addendum 2026-12-10 (AG,
+    DRD moved onto the new rule after already being held). The trailing-stop peak
+    starts at today's price, not any earlier intraday high: the daily bars this
+    script reads only carry a session's close, not its high, so there is no
+    reliable earlier peak to seed it with."""
+    return {"regime": "new", "peak_price": current_price, "half_sold": False}
 
 
 # --- IBKR plumbing -----------------------------------------------------------------
@@ -191,10 +203,17 @@ def main(argv=None) -> int:
     ap.add_argument("--place-orders", action="store_true",
                     help="Actually submit orders. Without this flag, only prints signals.")
     ap.add_argument("--symbols", default=None, help="Comma-separated subset; default is the full mining universe.")
+    ap.add_argument("--promote", default=None,
+                    help="Comma-separated symbols currently held under the 'old' rule to switch onto the "
+                         "2026-12-09 rule (trailing stop + sell-half-at-+10%), starting now. One-time, "
+                         "explicit, applies even on a dry run (it's a bookkeeping change, not a trade). "
+                         "See RULES.md.")
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=7497, help="7497 TWS paper (default), 4002 IB Gateway paper")
     ap.add_argument("--client-id", type=int, default=31, help="Any id not already used by another program connected to TWS.")
     args = ap.parse_args(argv)
+
+    promote = {s.strip().upper() for s in (args.promote or "").split(",") if s.strip()}
 
     cfg = load_config()
     if args.symbols:
@@ -246,6 +265,11 @@ def main(argv=None) -> int:
         held = positions.get(symbol)
         if held and held.quantity > 0:
             st = state.setdefault(symbol, {"regime": "old", "peak_price": None, "half_sold": False})
+            if symbol in promote and st.get("regime") != "new":
+                st.update(promote_to_new(price))
+                state[symbol] = st
+                print(f"{symbol}: PROMOTED to the new rule (trailing stop + sell-half-at-+10%), "
+                      f"peak seeded at today's price {price:.2f}")
             regime = st.get("regime", "old")
             ex = exit_signal(price, closes, held.avg_price, regime=regime, peak_price=st.get("peak_price"))
             entry.update(decision="EXIT" if ex["signal"] else "HOLD", regime=regime, **ex)

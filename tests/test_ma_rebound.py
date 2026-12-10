@@ -8,6 +8,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 
 from run_ma_rebound import (  # noqa: E402
     _valid_price, entry_signal, exit_signal, moving_averages, partial_profit_signal,
+    promote_to_new,
 )
 
 
@@ -119,3 +120,11 @@ def test_valid_price_rejects_nan_and_zero():
 
 def test_valid_price_accepts_real_price():
     assert _valid_price(12.76) == 12.76
+
+
+# --- 2026-12-10: promoting an already-held "old" position onto the new rule -------
+
+def test_promote_to_new_seeds_peak_at_given_price_and_resets_half_sold():
+    assert promote_to_new(current_price=12.55) == {
+        "regime": "new", "peak_price": 12.55, "half_sold": False,
+    }
