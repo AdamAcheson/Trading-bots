@@ -142,3 +142,29 @@ cost) but noisy, and it meant the signal being logged overnight was always compu
 against a closed, non-moving market. `--ignore-market-hours` overrides this for a
 manual check. This check does not know about market holidays (e.g. Thanksgiving,
 Christmas) -- a holiday will still read as "open" and attempt to run.
+
+## Note 2026-12-17: the "old" regime has aged out of the portfolio on its own
+
+The account holder asked whether the 2026-12-10 EXK promotion (see Addendum above)
+should really be extended to every held position, not just EXK, since there was never
+a deliberate reason for some positions to keep the no-profit-taking rule and others not
+-- only the accident of which batch they were entered in. Agreed in principle, but a
+live check (`adapter.get_positions()` plus `logs/ma_rebound_state.json`) at the time
+found it already moot:
+
+- The only two open positions, VZLA and EXK, were both already on the "new" regime.
+- VZLA was entered after 2026-12-09 and so defaulted to "new" automatically, same as
+  every entry since that amendment.
+- The EXK position seen here is **not** the one promoted in the 2026-12-10 addendum --
+  that original 226-share, $7.553-avg-cost position had already exited on its own (the
+  old rule's 7-day-SMA-cross or 5% stop) and been replaced by a fresh 300-share,
+  $8.315-avg-cost entry, which likewise defaulted to "new" on entry. The planned
+  `--promote EXK` command was therefore never run; it would have been a no-op.
+- GFI, the other old-regime holding as of 2026-12-14, had also fully exited by this
+  date under its own old-rule conditions.
+
+Net effect: every 2026-12-08-era position has by now either been explicitly promoted
+(AG, DRD, 2026-12-10) or exited naturally and been superseded by a fresh entry that
+defaults to "new". No old-regime position remains open, so there is nothing left to
+promote -- not because of one blanket command, but because the old regime only ever
+applied to a fixed, shrinking set of positions that has now fully turned over.
