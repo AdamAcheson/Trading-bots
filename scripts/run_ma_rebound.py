@@ -45,7 +45,7 @@ import math
 import os
 import sys
 from datetime import datetime, time as dt_time, timezone
-from typing import Dict, List, Optional, Sequence
+from typing import Dict, List, Optional, Sequence, Tuple
 from zoneinfo import ZoneInfo
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -101,22 +101,23 @@ def entry_signal(current_price: float, closes: Sequence[float]) -> Dict:
 
 def exit_signal(current_price: float, closes: Sequence[float], avg_cost: float,
                  regime: str = "old", peak_price: Optional[float] = None,
-                 recent_high: Optional[float] = None) -> Dict:
+                 recent_high: Optional[float] = None,
+                 close_since_entry: bool = True) -> Dict:
     """regime "old": the original fixed 5% stop below entry cost (positions opened
     before the 2026-12-09 amendment keep this rule until they exit -- see
     bots/mining_rebound/RULES.md). regime "new": a 5% trailing stop below the
     highest price seen since entry, instead of the fixed stop. Either regime still
     exits on a close below the 7-day SMA.
 
-    recent_high (2026-12-10 fix): the prior completed session's intraday HIGH, not
-    just its close or today's price. AG and DRD both spiked well above their close
-    on 2026-12-09, while still on the "old" rule (no profit-taking at all) --by the
-    time they were promoted to this rule the next day, a peak seeded from price
-    alone had already missed that spike. Folding in the last session's high closes
-    most of that gap, though it still can't catch a same-day spike-and-reverse
-    without running this script more than once a day -- see RULES.md."""
+    The 7-day exit (2026-12-22 fix) looks only at the last COMPLETED session's
+    close, never at today's intraday price, and only once that close happened on
+    or after the day of purchase (close_since_entry). The stops stay intraday.
+
+    recent_high: the prior completed session's intraday high. Pass it only if that
+    session came after the day of purchase (2026-12-22 fix), otherwise a price
+    from before you owned the shares can trip the trailing stop at once."""
     mas = moving_averages(closes)
-    below_ma7 = EXIT_MA in mas and current_price < mas[EXIT_MA]
+    below_ma7 = bool(close_since_entry and EXIT_MA in mas and closes[-1] < mas[EXIT_MA])
     if regime == "new":
         updated_peak = max(peak_price or current_price, current_price, recent_high or current_price)
         stopped = current_price <= updated_peak * (1 - TRAIL_STOP_PCT)
@@ -146,8 +147,8 @@ def promote_to_new(current_price: float, recent_high: Optional[float] = None) ->
 
 # --- IBKR plumbing -----------------------------------------------------------------
 
-def daily_bars(ib, contract, days_back: int = 15) -> List[Dict[str, float]]:
-    """Completed sessions only, oldest first, each as {"close": ..., "high": ...}.
+def daily_bars(ib, contract, days_back: int = 15) -> List[Dict]:
+    """Completed sessions only, oldest first, each as {"date", "close", "high"}.
     Excludes today's bar if the market is open and today's session is still
     forming (IBKR's useRTH daily bar for an in-progress session updates live; we
     only want settled sessions)."""
@@ -162,7 +163,7 @@ def daily_bars(ib, contract, days_back: int = 15) -> List[Dict[str, float]]:
         d = b.date if hasattr(b.date, "year") else datetime.fromisoformat(str(b.date)).date()
         if d >= today:
             continue  # still forming; not a completed session
-        out.append({"close": float(b.close), "high": float(b.high)})
+        out.append({"date": d.isoformat(), "close": float(b.close), "high": float(b.high)})
     return out
 
 
@@ -206,6 +207,31 @@ def marketable_limit(price_info: Dict, fallback_close: float, side: OrderSide) -
         return price_info["ask"] * 1.001 if side == OrderSide.BUY else price_info["bid"] * 0.999
     base = price_info["price"] or fallback_close
     return base * (1 + PRICE_CUSHION_PCT) if side == OrderSide.BUY else base * (1 - PRICE_CUSHION_PCT)
+
+
+def market_date(when: Optional[datetime] = None) -> str:
+    return (when or datetime.now(timezone.utc)).astimezone(MARKET_TZ).date().isoformat()
+
+
+def entry_from_log(symbol: str, avg_cost: float, price: float) -> Tuple[str, float]:
+    """(entry_date, peak since entry) for a position whose state predates
+    entry_date, rebuilt from the run log: the last filled buy, then every real
+    quote seen after it. With no buy on record, start over from today."""
+    bought_on, peak = None, avg_cost
+    if os.path.exists(LOG_PATH):
+        with open(LOG_PATH) as f:
+            for line in f:
+                rec = json.loads(line)
+                if rec.get("symbol") != symbol:
+                    continue
+                if rec.get("decision") == "ENTER" and (rec.get("order") or {}).get("filled_quantity"):
+                    bought_on = market_date(datetime.fromisoformat(rec["run_at"]))
+                    peak = avg_cost
+                elif bought_on and rec.get("price_source") in ("live", "delayed"):
+                    peak = max(peak, rec["price"])
+    if bought_on is None:
+        return market_date(), max(avg_cost, price)
+    return bought_on, max(peak, price)
 
 
 def log(entry: Dict) -> None:
@@ -296,7 +322,6 @@ def main(argv=None) -> int:
         bars = daily_bars(ib, contract)
         closes = [b["close"] for b in bars]
         fallback_close = closes[-1] if closes else None
-        recent_high = bars[-1]["high"] if bars else None  # most recent completed session's high
         price_info = current_price(ib, contract, fallback_close)
         price = price_info["price"]
         entry = {"symbol": symbol, "run_at": run_at, "price": price, "price_source": price_info["source"]}
@@ -311,20 +336,26 @@ def main(argv=None) -> int:
         if held and held.quantity > 0:
             st = state.setdefault(symbol, {"regime": "old", "peak_price": None, "half_sold": False})
             if symbol in promote and st.get("regime") != "new":
-                st.update(promote_to_new(price, recent_high=recent_high))
+                st.update(promote_to_new(price))
                 state[symbol] = st
                 print(f"{symbol}: PROMOTED to the new rule (trailing stop + sell-half-at-+10%), "
-                      f"peak seeded at {st['peak_price']:.2f} (today's price {price:.2f}, "
-                      f"prior session's high {recent_high})")
+                      f"peak seeded at {st['peak_price']:.2f}")
             regime = st.get("regime", "old")
+            if regime == "new" and not st.get("entry_date"):
+                st["entry_date"], st["peak_price"] = entry_from_log(symbol, held.avg_price, price)
+            entry_date = st.get("entry_date")
+            last = bars[-1]
+            recent_high = last["high"] if entry_date and last["date"] > entry_date else None
             ex = exit_signal(price, closes, held.avg_price, regime=regime,
-                              peak_price=st.get("peak_price"), recent_high=recent_high)
+                              peak_price=st.get("peak_price"), recent_high=recent_high,
+                              close_since_entry=not entry_date or last["date"] >= entry_date)
             entry.update(decision="EXIT" if ex["signal"] else "HOLD", regime=regime, **ex)
             if ex["signal"]:
                 reason = ("trailing stop" if (ex["stopped"] and regime == "new")
                           else "stop" if ex["stopped"] else "below 7-day SMA")
-                print(f"{symbol}: EXIT  ({reason}, {regime} rule) price {price:.2f} vs 7-day SMA "
-                      f"{ex['moving_averages'].get(7, float('nan')):.2f}, avg cost {held.avg_price:.2f}")
+                print(f"{symbol}: EXIT  ({reason}, {regime} rule) price {price:.2f}, last close "
+                      f"{closes[-1]:.2f} vs 7-day SMA {ex['moving_averages'].get(7, float('nan')):.2f}, "
+                      f"avg cost {held.avg_price:.2f}")
                 if args.place_orders:
                     limit = marketable_limit(price_info, fallback_close, OrderSide.SELL)
                     order = adapter.submit_limit_order(symbol, OrderSide.SELL, held.quantity, limit)
@@ -383,8 +414,8 @@ def main(argv=None) -> int:
                         cash -= order.filled_quantity * (order.avg_fill_price or limit)
                         # New position opened under the 2026-12-09 amendment: trailing
                         # stop + sell-half-at-+10%, not the old fixed stop.
-                        state[symbol] = promote_to_new(order.avg_fill_price or limit,
-                                                        recent_high=recent_high)
+                        state[symbol] = promote_to_new(order.avg_fill_price or limit)
+                        state[symbol]["entry_date"] = market_date()
         else:
             print(f"{symbol}: no signal  price {price:.2f} vs {ma_str}")
         log(entry)

@@ -1,6 +1,7 @@
 """Unit tests for the pure signal logic in scripts/run_ma_rebound.py (no IBKR
 connection needed -- see bots/mining_rebound/RULES.md for the rule itself)."""
 
+import json
 import os
 import sys
 from datetime import datetime
@@ -8,6 +9,7 @@ from zoneinfo import ZoneInfo
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts"))
 
+import run_ma_rebound  # noqa: E402
 from run_ma_rebound import (  # noqa: E402
     _valid_price, entry_signal, exit_signal, market_is_open, moving_averages,
     partial_profit_signal, promote_to_new,
@@ -62,7 +64,7 @@ def test_exit_signal_stop_loss():
 
 
 def test_exit_signal_below_seven_day_ma():
-    closes = [10.0] * 6 + [12.0, 12.0, 12.0, 12.0]  # 7-day SMA pulled above current price
+    closes = [12.0] * 9 + [10.0]  # last completed close is under the 7-day SMA
     result = exit_signal(current_price=10.5, closes=closes, avg_cost=10.5)
     assert result["below_ma7"] is True
     assert result["signal"] is True
@@ -186,3 +188,29 @@ def test_market_is_open_converts_other_timezones_to_eastern():
     # 14:30 UTC is 9:30am ET during EST (UTC-5) -- the open boundary.
     from datetime import timezone as dt_timezone
     assert market_is_open(datetime(2026, 12, 10, 14, 30, tzinfo=dt_timezone.utc)) is True
+
+
+# --- 2026-12-22 fix: exits only use prices from after the purchase ----------------
+
+def test_intraday_dip_below_seven_day_ma_does_not_exit():
+    closes = [10.0] * 9 + [12.0]  # last close above the average
+    result = exit_signal(current_price=9.9, closes=closes, avg_cost=10.0)
+    assert result["signal"] is False
+
+
+def test_close_from_before_purchase_does_not_exit():
+    closes = [12.0] * 9 + [10.0]
+    result = exit_signal(current_price=12.5, closes=closes, avg_cost=12.5, regime="new",
+                         peak_price=12.5, close_since_entry=False)
+    assert result["signal"] is False
+
+
+def test_entry_from_log_ignores_prices_before_the_last_buy(tmp_path, monkeypatch):
+    def rec(day, price, decision="HOLD", filled=0):
+        return json.dumps({"symbol": "EXK", "run_at": f"2026-12-{day}T15:00:00+00:00",
+                           "price": price, "price_source": "delayed", "decision": decision,
+                           "order": {"filled_quantity": filled}})
+    path = tmp_path / "log.jsonl"
+    path.write_text("\n".join([rec(10, 9.9), rec(17, 8.3, "ENTER", 300), rec(18, 8.6)]) + "\n")
+    monkeypatch.setattr(run_ma_rebound, "LOG_PATH", str(path))
+    assert run_ma_rebound.entry_from_log("EXK", 8.315, 8.4) == ("2026-12-17", 8.6)

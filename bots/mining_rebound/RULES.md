@@ -168,3 +168,20 @@ Net effect: every 2026-12-08-era position has by now either been explicitly prom
 defaults to "new". No old-regime position remains open, so there is nothing left to
 promote -- not because of one blanket command, but because the old regime only ever
 applied to a fixed, shrinking set of positions that has now fully turned over.
+
+## Fix 2026-12-22: exits only use prices from after the purchase
+
+Approved by the account holder. Two defects, both live since the 15-minute schedule
+started:
+
+- The trailing-stop peak included the previous session's high even when that session
+  came before the purchase, so a new position could be sold on the next check. The
+  peak now counts only quotes and session highs from after the buy. Positions already
+  held have their peak rebuilt once from `logs/ma_rebound.jsonl`.
+- The 7-day SMA exit fired on any intraday price below the average. It now uses the
+  last completed daily close (on or after the day of purchase) and sells at the next
+  session's first run, which carries overnight gap risk.
+
+The 5% stops are still checked intraday. Entry is unchanged, so a position sold on
+one run can still be bought back on a later run the same day. Trades made before this
+date were made under the defective exits; do not count them when judging the rule.
